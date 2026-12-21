@@ -1,0 +1,98 @@
+name: chatglm-daily
+
+on:
+  schedule:
+    # GitHub cron 使用 UTC；下列表达式按北京时间(+8)换算：
+    #   UTC 00:10 = 北京 08:10（主档）
+    #   UTC 04:10 = 北京 12:10（兜底）
+    #   UTC 12:10 = 北京 20:10（兜底）
+    # 脚本幂等：重复运行只会返回"已领取"，不会重复领积分。
+    - cron: '10 0 * * *'
+    - cron: '10 4 * * *'
+    - cron: '10 12 * * *'
+  workflow_dispatch:
+
+# 固定并发组 + 不取消：三档 cron 与手动触发不会重叠双跑，
+# 避免同一账号并发续期导致 refresh token 互踩。
+concurrency:
+  group: chatglm-daily
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Shanghai
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Check credentials
+        id: credentials
+        shell: bash
+        env:
+          CHATGLM_TOKEN: ${{ secrets.CHATGLM_TOKEN }}
+          CHATGLM_ACCOUNTS: ${{ secrets.CHATGLM_ACCOUNTS }}
+        run: |
+          if [ -n "${CHATGLM_TOKEN:-}" ] || [ -n "${CHATGLM_ACCOUNTS:-}" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=ChatGLM Daily::No CHATGLM_TOKEN configured; run skipped."
+          fi
+
+      - name: Run ChatGLM daily
+        if: steps.credentials.outputs.available == 'true'
+        env:
+          CHATGLM_TOKEN: ${{ secrets.CHATGLM_TOKEN }}
+          CHATGLM_REFRESH_TOKEN: ${{ secrets.CHATGLM_REFRESH_TOKEN }}
+          CHATGLM_DEVICE_ID: ${{ secrets.CHATGLM_DEVICE_ID }}
+          CHATGLM_ACCOUNTS: ${{ secrets.CHATGLM_ACCOUNTS }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          CHATGLM_NOTIFY_POLICY: ${{ vars.CHATGLM_NOTIFY_POLICY || 'fail-only' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          python chatglm_daily.py | tee chatglm-report.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=ChatGLM Daily::Sign-in failed (rc=$rc); check token expiry and refresh secret."
+          fi
+          exit "$rc"
+
+      - name: Ping Healthchecks
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            URL="https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61"
+          else
+            URL="https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61/fail"
+          fi
+          curl -fsS -m 20 --retry 3 --retry-delay 5 "$URL" || echo "ping failed (non-fatal)"
+
+      - name: Upload report
+        if: always() && steps.credentials.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: chatglm-report-${{ github.run_id }}
+          path: chatglm-report.log
+          if-no-files-found: warn
+          retention-days: 14
