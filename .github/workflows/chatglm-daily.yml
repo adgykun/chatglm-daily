@@ -23,6 +23,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write  # 供续期后回写 CHATGLM_* secret（gh secret set）
 
 jobs:
   run:
@@ -78,6 +79,34 @@ jobs:
             echo "::error title=ChatGLM Daily::Sign-in failed (rc=$rc); check token expiry and refresh secret."
           fi
           exit "$rc"
+
+      - name: Write back rotated tokens
+        if: always() && steps.credentials.outputs.available == 'true'
+        shell: bash
+        run: |
+          # refresh_token 每次续期都会轮换；新值写回仓库 secret，
+          # 否则下次运行仍用作废的旧值。仅在轮换文件存在且与当前
+          # secret 不同时回写，避免无意义的写操作。
+          if [ ! -f chatglm_rotated.json ]; then
+            echo "no rotated tokens; skip write-back"
+            exit 0
+          fi
+          new_access=$(python3 -c "import json;print(json.load(open('chatglm_rotated.json')).get('access_token',''))")
+          new_refresh=$(python3 -c "import json;print(json.load(open('chatglm_rotated.json')).get('refresh_token',''))")
+          new_device=$(python3 -c "import json;print(json.load(open('chatglm_rotated.json')).get('device_id',''))")
+          [ -z "$new_refresh" ] && { echo "empty refresh_token; skip"; exit 0; }
+          if [ "$new_refresh" = "${CHATGLM_REFRESH_TOKEN:-}" ] && [ "$new_access" = "${CHATGLM_TOKEN:-}" ]; then
+            echo "tokens unchanged; skip write-back"
+            exit 0
+          fi
+          gh secret set CHATGLM_TOKEN --body "$new_access"
+          gh secret set CHATGLM_REFRESH_TOKEN --body "$new_refresh"
+          [ -n "$new_device" ] && gh secret set CHATGLM_DEVICE_ID --body "$new_device"
+          echo "rotated tokens written back to repository secrets"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHATGLM_TOKEN: ${{ secrets.CHATGLM_TOKEN }}
+          CHATGLM_REFRESH_TOKEN: ${{ secrets.CHATGLM_REFRESH_TOKEN }}
 
       - name: Ping Healthchecks
         if: always()

@@ -87,6 +87,12 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.getenv("CHATGLM_STATE_FILE", "").strip() or os.path.join(
     SCRIPT_DIR, "chatglm_state.json"
 )
+# refresh_token 每次续期都会轮换，新值必须落盘否则下次用作废的旧值。
+# CI 里另写一份到 ROTATED_FILE，workflow 读取后用 gh secret set 写回仓库，
+# 实现「每天自动续期、半年免维护」。本地运行时该文件同样有用。
+ROTATED_FILE = os.getenv("CHATGLM_ROTATED_FILE", "").strip() or os.path.join(
+    SCRIPT_DIR, "chatglm_rotated.json"
+)
 
 
 class ChatGLMError(Exception):
@@ -410,6 +416,20 @@ class ChatGLMClient:
             save_json(STATE_FILE, self.state)
         except Exception as exc:
             log("令牌状态保存失败：%s" % exc)
+        # 轮换后的新凭据另写一份，供 CI 回写仓库 secret（单账号场景）。
+        if not os.getenv("CHATGLM_ACCOUNTS", "").strip():
+            try:
+                save_json(
+                    ROTATED_FILE,
+                    {
+                        "access_token": self.access_token,
+                        "refresh_token": self.refresh_token,
+                        "device_id": self.device_id,
+                        "updated_at": int(time.time()),
+                    },
+                )
+            except Exception as exc:
+                log("轮换凭据保存失败：%s" % exc)
 
     def _raw_request(self, method, path, token="", body=None):
         url = BASE_URL + path
