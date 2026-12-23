@@ -82,6 +82,7 @@ jobs:
 
       - name: Write back rotated tokens
         if: always() && steps.credentials.outputs.available == 'true'
+        continue-on-error: true  # 回写失败（如 secrets 写入权限未开启报 403）只警告，不判 job 失败
         shell: bash
         run: |
           # refresh_token 每次续期都会轮换；新值写回仓库 secret，
@@ -99,7 +100,10 @@ jobs:
             echo "tokens unchanged; skip write-back"
             exit 0
           fi
-          gh secret set CHATGLM_TOKEN --body "$new_access"
+          if ! gh secret set CHATGLM_TOKEN --body "$new_access"; then
+            echo "::warning title=ChatGLM Daily::secret 回写失败（403？）——请在 Settings→Actions→General 开启 Repository secrets 写入权限，并手动更新 CHATGLM_TOKEN/CHATGLM_REFRESH_TOKEN secret"
+            exit 0
+          fi
           gh secret set CHATGLM_REFRESH_TOKEN --body "$new_refresh"
           [ -n "$new_device" ] && gh secret set CHATGLM_DEVICE_ID --body "$new_device"
           echo "rotated tokens written back to repository secrets"
