@@ -108,7 +108,7 @@ jobs:
           [ -n "$new_device" ] && gh secret set CHATGLM_DEVICE_ID --body "$new_device"
           echo "rotated tokens written back to repository secrets"
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GH_PAT_WRITE }}
           CHATGLM_TOKEN: ${{ secrets.CHATGLM_TOKEN }}
           CHATGLM_REFRESH_TOKEN: ${{ secrets.CHATGLM_REFRESH_TOKEN }}
 
